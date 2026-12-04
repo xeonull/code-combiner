@@ -47,8 +47,61 @@
         flex-direction: column;
         padding: 15px;
         min-width: 240px;
+        position: relative;
       }
 
+      .spinner {
+        width: 16px;
+        height: 16px;
+        border: 2px solid rgba(255, 255, 255, 0.3);
+        border-top-color: currentColor;
+        border-radius: 50%;
+        animation: spin 0.7s linear infinite;
+        flex-shrink: 0;
+      }
+      .spinner-lg {
+        width: 32px;
+        height: 32px;
+        border-width: 3px;
+        border-color: var(--border);
+        border-top-color: var(--accent);
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .loading-overlay {
+        position: absolute;
+        inset: 0;
+        z-index: 50;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        background: rgba(30, 30, 30, 0.75);
+        font-size: 0.85rem;
+        color: var(--text-muted);
+      }
+      .loading-overlay[hidden] {
+        display: none;
+      }
+
+      button:not(.info-btn):disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .btn.is-loading:disabled {
+        opacity: 1;
+      }
+
+      body.busy .options-group,
+      body.busy .tree-container {
+        pointer-events: none;
+        opacity: 0.6;
+      }
       /* --- Resizer --- */
       .resizer {
         width: 5px;
@@ -68,6 +121,83 @@
         font-size: 1.2rem;
         color: var(--accent);
         margin-bottom: 12px;
+      }
+
+      .header-top {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+      }
+      .header-top h1 {
+        margin-bottom: 0;
+      }
+
+      .info-btn {
+        width: 18px;
+        height: 18px;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid var(--text-muted);
+        border-radius: 50%;
+        background: transparent;
+        color: var(--text-muted);
+        font: italic 600 11px/1 Georgia, serif;
+        cursor: pointer;
+        opacity: 0.6;
+        transition: all 0.2s;
+      }
+      .info-btn:hover,
+      .info-btn.active {
+        opacity: 1;
+        color: var(--accent);
+        border-color: var(--accent);
+      }
+
+      .info-popover {
+        position: absolute;
+        top: calc(100% + 6px);
+        left: 0;
+        right: 0;
+        z-index: 200;
+        padding: 12px 14px;
+        background: var(--sidebar-bg);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+        font-size: 0.8rem;
+        line-height: 1.5;
+      }
+      .info-popover[hidden] {
+        display: none;
+      }
+      .info-popover p {
+        margin: 6px 0;
+        color: var(--text-muted);
+      }
+      .info-popover ul {
+        margin: 6px 0 0 16px;
+        color: var(--text-muted);
+      }
+      .info-popover li {
+        margin-bottom: 4px;
+      }
+      .info-popover code {
+        background: var(--bg-color);
+        padding: 1px 4px;
+        border-radius: 3px;
+        color: var(--text-main);
+        user-select: all;
+      }
+      .fsa-status {
+        font-weight: 600;
+        color: #e57373 !important;
+      }
+      .fsa-status.ok {
+        color: var(--accent) !important;
       }
 
       .folder-picker-group {
@@ -534,8 +664,28 @@
   </head>
   <body>
     <div class="sidebar" id="sidebar">
+      <div class="loading-overlay" id="loadingOverlay" hidden>
+        <div class="spinner spinner-lg"></div>
+        <span id="loadingText"></span>
+      </div>
       <div class="header">
-        <h1>🧩 Code Combiner</h1>
+        <div class="header-top">
+          <h1>🧩 Code Combiner</h1>
+          <button class="info-btn" id="infoBtn" title="About File System Access API" aria-label="Info">i</button>
+          <div class="info-popover" id="infoPopover" hidden>
+            <strong>File System Access API</strong>
+            <p>
+              Lets the app remember the folder and re-read changed files on
+              <em>Combine</em>, so you don't have to re-select the folder after editing files.
+            </p>
+            <p class="fsa-status" id="fsaStatus"></p>
+            <ul>
+              <li><b>Chrome / Edge / Opera</b> — enabled by default, nothing to do.</li>
+              <li><b>Brave</b> — open <code>brave://flags/#file-system-access-api</code>, set <i>Enabled</i> and relaunch the browser.</li>
+              <li><b>Firefox / Safari</b> — not supported. The folder must be re-selected after changes; use a Chromium-based browser for the full experience.</li>
+            </ul>
+          </div>
+        </div>
         <div class="folder-picker-group" id="folderPickerGroup">
           <button class="btn btn-flex" id="folderPickerBtn">
             <span class="icon-inline"></span>
@@ -590,6 +740,8 @@
     </div>
 
     <script>
+      const SELECT_ALL_LINE_LIMIT = 2000; // порог, подбери под себя
+      let currentLineCount = 1;
       // --- Элементы UI ---
       const folderInput = document.getElementById('folderInput');
       const treeContainer = document.getElementById('treeContainer');
@@ -611,8 +763,64 @@
       const resizer = document.getElementById('resizer');
       const sidebar = document.getElementById('sidebar');
 
+      // Подсказка про File System Access API
+      const infoBtn = document.getElementById('infoBtn');
+      const infoPopover = document.getElementById('infoPopover');
+      const fsaStatus = document.getElementById('fsaStatus');
+
+      const fsaSupported = 'showDirectoryPicker' in window;
+      fsaStatus.textContent = fsaSupported ? '✓ Active in this browser' : '✗ Not available in this browser';
+      fsaStatus.classList.toggle('ok', fsaSupported);
+
+      function closeInfo() {
+        infoPopover.hidden = true;
+        infoBtn.classList.remove('active');
+      }
+
+      infoBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = infoPopover.hidden;
+        infoPopover.hidden = !willOpen;
+        infoBtn.classList.toggle('active', willOpen);
+      });
+      infoPopover.addEventListener('click', (e) => e.stopPropagation());
+      document.addEventListener('click', closeInfo);
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeInfo();
+      });
+
       let fileStorage = [];
 
+      const loadingOverlay = document.getElementById('loadingOverlay');
+      const loadingText = document.getElementById('loadingText');
+
+      // Даём браузеру отрисовать спиннер до тяжёлой синхронной работы
+      function nextPaint() {
+        return new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+      }
+
+      function setBusy(busy, label = '') {
+        document.body.classList.toggle('busy', busy);
+        document.querySelectorAll('button:not(.info-btn)').forEach((b) => (b.disabled = busy));
+        if (busy) recentFoldersDropdown.style.display = 'none';
+        loadingText.textContent = label;
+        loadingOverlay.hidden = !busy || !label;
+      }
+
+      async function loadFiles(dirHandle, { remember = true } = {}) {
+        setBusy(true, 'Reading folder…');
+        await nextPaint();
+        try {
+          const files = [];
+          await getFilesFromDir(dirHandle, dirHandle.name, files);
+          if (files.length === 0) return;
+          fileStorage = files;
+          if (remember) await addRecentFolder(dirHandle.name, dirHandle);
+          renderTreeFromStorage();
+        } finally {
+          setBusy(false);
+        }
+      }
       // --- IndexedDB для сохранения списка и дескрипторов папок ---
       const dbPromise = new Promise((resolve, reject) => {
         const request = indexedDB.open('CodeCombinerDB', 2);
@@ -898,11 +1106,7 @@
               }
             }
             const files = [];
-            await getFilesFromDir(handle, handle.name, files);
-            if (files.length === 0) return;
-
-            fileStorage = files;
-            renderTreeFromStorage();
+            await loadFiles(handle, { remember: false });
           } catch (error) {
             console.error('Error opening recent folder:', error);
             alert('Could not access folder. Please select it again.');
@@ -961,6 +1165,7 @@
         if ('showDirectoryPicker' in window) {
           try {
             const dirHandle = await window.showDirectoryPicker({ id: 'code-combiner-folder' });
+            await loadFiles(dirHandle);
             const files = [];
             await getFilesFromDir(dirHandle, dirHandle.name, files);
             if (files.length === 0) return;
@@ -983,10 +1188,16 @@
         const files = Array.from(e.target.files);
         if (files.length === 0) return;
 
-        fileStorage = files;
-        const folderName = files[0].webkitRelativePath.split('/')[0];
-        await addRecentFolder(folderName, null);
-        renderTreeFromStorage();
+        setBusy(true, 'Building tree…');
+        await nextPaint();
+        try {
+          fileStorage = files;
+          const folderName = files[0].webkitRelativePath.split('/')[0];
+          await addRecentFolder(folderName, null);
+          renderTreeFromStorage();
+        } finally {
+          setBusy(false);
+        }
       });
 
       function renderTreeFromStorage() {
@@ -1223,85 +1434,89 @@
         }
 
         const originalContent = combineBtn.innerHTML;
-        combineBtn.textContent = 'Processing...';
-        combineBtn.style.opacity = '0.7';
+        combineBtn.classList.add('is-loading');
+        combineBtn.innerHTML = '<span class="spinner"></span>Processing...';
+        setBusy(true);
+        await nextPaint();
 
-        const optIncludePath = document.getElementById('optIncludePath').checked;
-        const optRemoveComments = document.getElementById('optRemoveComments').checked;
-        const optMinify = document.getElementById('optMinify').checked;
-        const optAddSeparator = document.getElementById('optAddSeparator').checked;
-        const optOnlyImports = document.getElementById('optOnlyImports').checked;
-        const optOnlyPaths = document.getElementById('optOnlyPaths').checked;
+        try {
+          const optIncludePath = document.getElementById('optIncludePath').checked;
+          const optRemoveComments = document.getElementById('optRemoveComments').checked;
+          const optMinify = document.getElementById('optMinify').checked;
+          const optAddSeparator = document.getElementById('optAddSeparator').checked;
+          const optOnlyImports = document.getElementById('optOnlyImports').checked;
+          const optOnlyPaths = document.getElementById('optOnlyPaths').checked;
 
-        let combinedText = '';
-        let hasAlerted = false;
+          let combinedText = '';
+          let hasAlerted = false;
 
-        for (const cb of checkboxes) {
-          const file = fileStorage[cb.value];
+          for (const cb of checkboxes) {
+            const file = fileStorage[cb.value];
 
-          if (optOnlyPaths) {
-            combinedText += file.webkitRelativePath + '\n';
-            continue;
-          }
-
-          let text = '';
-          try {
-            // Если мы используем File System Access API:
-            if (file.handle) {
-              const freshFile = await file.handle.getFile();
-              text = await freshFile.text();
-            } else {
-              text = await file.text();
+            if (optOnlyPaths) {
+              combinedText += file.webkitRelativePath + '\n';
+              continue;
             }
-          } catch (error) {
-            console.error(`Read error '${file.name}'':`, error);
-            text = `\n/* ERROR: Failed to read '${file.name}'. */\n`;
 
-            // Показываем предупреждение только при первой ошибке
-            if (!hasAlerted) {
-              alert('Failed to read one or more files (possibly modified on disk).\n\nPlease reselect the folder to update the data.');
-              hasAlerted = true;
+            let text = '';
+            try {
+              // Если мы используем File System Access API:
+              if (file.handle) {
+                const freshFile = await file.handle.getFile();
+                text = await freshFile.text();
+              } else {
+                text = await file.text();
+              }
+            } catch (error) {
+              console.error(`Read error '${file.name}'':`, error);
+              text = `\n/* ERROR: Failed to read '${file.name}'. */\n`;
+
+              // Показываем предупреждение только при первой ошибке
+              if (!hasAlerted) {
+                alert('Failed to read one or more files (possibly modified on disk).\n\nPlease reselect the folder to update the data.');
+                hasAlerted = true;
+              }
+            }
+
+            if (optOnlyImports) {
+              text = extractImports(text);
+            }
+
+            if (optRemoveComments) {
+              const urlPattern = /"[^"]*:\/\/[^"]*"|'[^']*:\/\/[^']*'/g;
+              if (urlPattern.test(text)) {
+                console.warn(`Warning: File ${file.name} contains URLs that might be incorrectly modified by comment removal.`);
+              }
+              text = text.replace(/\/\*[\s\S]*?\*\//g, '');
+              text = text.replace(/\/\/.*$/gm, '');
+            }
+
+            if (optMinify) {
+              text = text
+                .split('\n')
+                .map((line) => line.trim())
+                .filter((line) => line.length > 0)
+                .join('\n');
+            }
+
+            if (optIncludePath) {
+              combinedText += `// ${file.webkitRelativePath}:\n`;
+            }
+
+            combinedText += text + '\n';
+
+            if (optAddSeparator) {
+              combinedText += `\n/* ----------------------------------------- */\n\n`;
             }
           }
-
-          if (optOnlyImports) {
-            text = extractImports(text);
-          }
-
-          if (optRemoveComments) {
-            const urlPattern = /"[^"]*:\/\/[^"]*"|'[^']*:\/\/[^']*'/g;
-            if (urlPattern.test(text)) {
-              console.warn(`Warning: File ${file.name} contains URLs that might be incorrectly modified by comment removal.`);
-            }
-            text = text.replace(/\/\*[\s\S]*?\*\//g, '');
-            text = text.replace(/\/\/.*$/gm, '');
-          }
-
-          if (optMinify) {
-            text = text
-              .split('\n')
-              .map((line) => line.trim())
-              .filter((line) => line.length > 0)
-              .join('\n');
-          }
-
-          if (optIncludePath) {
-            combinedText += `// ${file.webkitRelativePath}:\n`;
-          }
-
-          combinedText += text + '\n';
-
-          if (optAddSeparator) {
-            combinedText += `\n/* ----------------------------------------- */\n\n`;
-          }
+          outputArea.value = combinedText;
+          updateLineNumbers();
+          syncLineNumbersScroll();
+        } finally {
+          combineBtn.classList.remove('is-loading');
+          combineBtn.innerHTML = originalContent;
+          setBusy(false);
         }
-
-        outputArea.value = combinedText;
-        updateLineNumbers();
-        syncLineNumbersScroll();
-
-        combineBtn.innerHTML = originalContent;
-        combineBtn.style.opacity = '1';
       });
 
       copyBtn.addEventListener('click', () => {
@@ -1328,13 +1543,7 @@
 
       function updateLineNumbers() {
         const linesCount = outputArea.value.split('\n').length;
-
-        // Отключаем нумерацию для очень больших файлов для производительности
-        if (linesCount > 5000) {
-          lineNumbersDiv.innerHTML = '<div style="color: var(--text-muted); font-style: italic;">Too many lines</div>';
-          lineNumbersDiv.style.paddingBottom = '15px';
-          return;
-        }
+        currentLineCount = linesCount;
 
         const savedScrollTop = outputArea.scrollTop;
         let numbersHtml = '';
@@ -1391,6 +1600,11 @@
         lineNumbersDiv.scrollTop = outputArea.scrollTop;
       });
 
+      outputArea.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA' && currentLineCount > SELECT_ALL_LINE_LIMIT) {
+          e.preventDefault();
+        }
+      });
       const resizeObserver = new ResizeObserver(() => {
         syncLineNumbersScroll();
       });
